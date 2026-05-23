@@ -344,7 +344,7 @@ window.addEventListener('load',()=>{
     playerProfile = JSON.parse(saved);
     // CRITICAL FIX: Ensure legacy profiles get a unique ID on load so they don't overwrite each other!
     if(!playerProfile.uid) {
-      playerProfile.uid = 'player_' + Date.now() + '_' + Math.floor(Math.random()*1000000);
+      playerProfile.uid = 'UID_' + Date.now() + '_' + Math.random().toString(36).substr(2, 9);
       localStorage.setItem('lungRunnerProfile', JSON.stringify(playerProfile));
     }
     selectedAvatarId = playerProfile.avatarId || 1;
@@ -366,12 +366,20 @@ function selectAvatar(id){
 function savePlayerProfile(){
   const nameInput = document.getElementById('player-arabic-name').value.trim();
   if(!nameInput){ alert("برجاء إدخال اسمك أولاً!"); return; }
+  
+  let newUid = 'UID_' + Date.now() + '_' + Math.random().toString(36).substr(2, 9);
+  
+  // If a profile exists, keep their existing UID so they update their own score safely
+  const existing = localStorage.getItem('lungRunnerProfile');
+  if(existing){
+     const parsed = JSON.parse(existing);
+     if(parsed.uid) newUid = parsed.uid;
+  }
+
   playerProfile.name = nameInput;
   playerProfile.avatarId = selectedAvatarId;
-  // Generate a unique ID for this player if they don't have one
-  if(!playerProfile.uid) {
-    playerProfile.uid = 'player_' + Date.now() + '_' + Math.floor(Math.random()*1000000);
-  }
+  playerProfile.uid = newUid;
+  
   localStorage.setItem('lungRunnerProfile', JSON.stringify(playerProfile));
   document.getElementById('onboarding-screen').style.display='none';
   showMainMenu();
@@ -1791,15 +1799,12 @@ const firebaseConfig={
 const app=initializeApp(firebaseConfig);
 const db=getDatabase(app);
 
-// ── LEADERBOARD: Upsert logic (no duplicates) ──
-function sanitizeKey(name){
-  return name.replace(/[^a-zA-Z0-9\u0600-\u06FF]/g,'_').substring(0,30);
-}
-
 window.loadLeaderboard = function(){
-  const scoresRef=query(ref(db,'scores_v2'),orderByChild('score'),limitToLast(10));
+  // Note: Upgraded to 'scores_v3' to bypass the corrupted database structure
+  const scoresRef=query(ref(db,'scores_v3'),orderByChild('score'),limitToLast(10));
   const tbody=document.getElementById('leaderboard-tbody');
   if(tbody) tbody.innerHTML='<tr><td colspan="3" style="padding:10px;">Loading...</td></tr>';
+  
   onValue(scoresRef,(snapshot)=>{
     if(!tbody) return;
     tbody.innerHTML='';
@@ -1827,11 +1832,16 @@ window.saveScoreToFirebase=async function(score){
   if(!savedData) return;
   const profile=JSON.parse(savedData);
   
-  // Use the unique UID instead of the vulnerable sanitized name!
-  const key=profile.uid || sanitizeKey(profile.name);
-  if(!key) return; // Safety catch
+  // Use the unique UID completely ignoring the vulnerable sanitized name!
+  const key=profile.uid;
 
-  const playerRef=ref(db,`scores_v2/${key}`);
+  // CRITICAL SAFETY CHECK: Block the save if the key is empty, to prevent wiping the root folder
+  if(!key || key.trim() === "") {
+      console.error("Critical Error: Missing UID. Save aborted to prevent database corruption.");
+      return; 
+  }
+
+  const playerRef=ref(db,`scores_v3/${key}`);
   try{
     const snap=await get(playerRef);
     if(snap.exists()){
